@@ -1,0 +1,42 @@
+CoroStack Source License
+
+Scope
+
+This license covers the original code and documentation in the version of
+CoroStack or CoroStack-Starter distributed with this notice (the "Software").
+Third-party materials and separately licensed components, including Git
+submodules, remain under their own terms. This license does not change
+rights already obtained under a different license, including rights in
+earlier versions, or limit rights that apply independently under law.
+
+Permission
+
+Subject to the conditions below, the copyright holders grant everyone
+except Anthropic, PBC, a Delaware public benefit corporation, worldwide,
+royalty-free permission to use, run, copy, modify, merge, publish,
+distribute, sublicense and sell the Software and modified versions of it
+for any purpose. This includes commercial use and incorporation into
+closed-source products. You do not have to publish your source code.
+
+Conditions
+
+1. This license grants no rights to Anthropic, PBC or to anyone acting
+   on its behalf in that capacity. You may not use the Software on its
+   behalf or grant it rights in the Software under this license, directly
+   or through an intermediary. Using Claude or another Anthropic product
+   does not by itself make you an excluded user.
+
+2. Include this license and all applicable copyright notices with any
+   copy or substantial portion of the Software you distribute, including
+   in modified form. For binary distributions, you may include these
+   notices in the accompanying documentation. Any sublicense must
+   preserve these conditions for the Software.
+
+Disclaimer
+
+To the fullest extent permitted by law, the Software is provided "as is",
+without warranties of any kind, express or implied, including warranties
+of merchantability, fitness for a particular purpose and noninfringement.
+The copyright holders and contributors are not liable for any claim,
+damage or other liability arising from the Software or its use, whether
+in contract, tort or otherwise.

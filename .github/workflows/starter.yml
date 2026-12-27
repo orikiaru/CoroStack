@@ -1,0 +1,77 @@
+name: Starter compatibility
+
+on:
+  push:
+    branches: [master]
+    tags: ['v*']
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  starter:
+    name: ${{ matrix.os }} / ${{ matrix.mode }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+        mode: [mt, st]
+    env:
+      MODE: ${{ matrix.mode }}
+      PYTHONUTF8: '1'
+    defaults:
+      run:
+        shell: bash
+        working-directory: starter
+    steps:
+      # Keep the application fixed so the only variable is the framework revision.
+      - name: Check out the reference application
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: orikiaru/CoroStack-Starter
+          ref: c7793760103c7abcad44a7931fb90c20ce214b38
+          path: starter
+          persist-credentials: false
+
+      - name: Use the framework under test in place of the pinned submodule
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: starter/CoroStack
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Verify revisions and build
+        run: |
+          git log -1 --format='Starter %H'
+          git -C CoroStack log -1 --format='CoroStack %H'
+          test "$(git -C CoroStack rev-parse HEAD)" = "$GITHUB_SHA"
+          python tools/build.py --mode "$MODE" --jobs 4 --build-dir "build/${RUNNER_OS,,}-$MODE"
+
+      - name: Exercise HTTP, RPC, logging and failure handling
+        run: |
+          lane="${RUNNER_OS,,}-$MODE"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            cleanup=(python CoroStack/tools/kill_test_procs.py --windows-root build --lane "$lane")
+          else
+            cleanup=(python CoroStack/tools/cleanup_linux_tests.py --root "$PWD/build/$lane")
+          fi
+          "${cleanup[@]}"
+          status=0
+          python tools/test.py --mode "$MODE" --build-dir "build/$lane" || status=$?
+          "${cleanup[@]}"
+          exit "$status"
+
+      - name: Check for unexpected generated changes
+        run: |
+          git -C CoroStack status --short
+          git status --short --ignore-submodules=all
+          test -z "$(git -C CoroStack status --porcelain)"
+          test -z "$(git status --porcelain --ignore-submodules=all)"

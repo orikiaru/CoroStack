@@ -4,7 +4,9 @@
 
 **CoroStack 是面向 Windows 和 Linux 的 C++20 协程服务端框架。** 同一套业务代码可以编译成单线程或多线程服务。
 
-[快速开始](#start) · [一次 RPC](#rpc) · [MySQL](#mysql) · [Redis](#redis) · [HTTP 与 WebSocket](#web) · [更多示例](#examples) · [文档](#guides)
+[CoroStack-Starter](https://github.com/orikiaru/CoroStack-Starter) 是完整应用示例，在浏览器里注册访客、登录并加分。默认在本机启动网关、用户服务、游戏服务和日志服务，无需另装 Redis 或 MySQL。下方快速开始运行框架自带的回声示例。
+
+[快速开始](#start) · [一次 RPC](#rpc) · [MySQL](#mysql) · [Redis](#redis) · [HTTP 与 WebSocket](#web) · [更多示例](#examples) · [文档](#guides) · [版本与兼容性](docs/compatibility.md)
 
 | 业务代码怎么写 | 框架负责什么 |
 | --- | --- |
@@ -496,3 +498,9 @@ class HealthReporter
 | 新增协议、组件和服务实例 | [模块与协议](docs/module.md) · [服务注册](docs/registry.md) |
 | 读写数据、调度后台任务 | [数据库](docs/database.md) · [定时器](docs/timer.md) |
 | 参与开发和审查 | [开发标准](docs/develop.md) · [审查规范](docs/review.md) |
+
+## 许可
+
+本项目采用[自定义源码可用许可](LICENSE)，允许免费商用、修改、闭源集成和再分发，须保留许可与版权声明。本许可不向 Anthropic, PBC 授权，也不允许他人代表该公司使用本项目。普通开发者使用 Claude 不受此限制。此前已获得的权利不受影响。
+
+第三方组件依其自身许可。旧 AGPL 文本仅作[历史存档](docs/licenses/historical/AGPL-3.0.txt)。

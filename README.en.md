@@ -4,7 +4,9 @@
 
 **CoroStack is a C++20 coroutine framework for network services on Windows and Linux.** Build the same application in single-threaded or multithreaded mode.
 
-[Quick start](#start) · [An RPC end to end](#rpc) · [MySQL](#mysql) · [Redis](#redis) · [HTTP and WebSocket](#web) · [More examples](#examples) · [Guides](#guides)
+[CoroStack-Starter](https://github.com/orikiaru/CoroStack-Starter) is a complete application example. Register a guest, log in, and add points in a browser. It starts the gateway, user, game, and log services locally without a separate Redis or MySQL server. The quick start below runs the framework echo example.
+
+[Quick start](#start) · [An RPC end to end](#rpc) · [MySQL](#mysql) · [Redis](#redis) · [HTTP and WebSocket](#web) · [More examples](#examples) · [Guides](#guides) · [Versions and compatibility](docs/compatibility.en.md)
 
 | What you write | What CoroStack handles |
 | --- | --- |
@@ -496,3 +498,9 @@ See [coroutine, wake-up and serialization measurements](docs/lasttesting.md) and
 | Add protocols, components and service instances | [Modules and protocols](docs/module.en.md) · [Service registration](docs/registry.en.md) |
 | Access data and schedule periodic work | [Database](docs/database.en.md) · [Timers](docs/timer.en.md) |
 | Contribute and review changes | [Development standards](docs/develop.en.md) · [Code review](docs/review.en.md) |
+
+## License
+
+This project uses a [custom source-available license](LICENSE). It permits free commercial use, modification, closed-source integration and redistribution, subject to retaining the license and copyright notices. The exclusion applies only to Anthropic, PBC itself and use on its behalf. Using Claude alone is not excluded. Previously acquired rights remain unaffected.
+
+Third-party components are subject to their own licenses. The old AGPL text is retained only as a [historical archive](docs/licenses/historical/AGPL-3.0.txt).
