@@ -330,7 +330,10 @@ class DisconnectRegressionHandler(socketserver.BaseRequestHandler):
             self.request.sendall(b"HTTP/1.1 200 OK\r\nnot-a-header\r\nContent-Length: 2\r\n\r\nok")
         elif path in (b"/trailer-limit", b"/big-trailer"):
             size = 65529 if path == b"/trailer-limit" else 65530
-            self.request.sendall(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\nX: " + b"a" * size + b"\r\n\r\n")
+            # This handler reads just one request. Do not race the next trailer test against a late FIN.
+            close = b"Connection: close\r\n" if path == b"/trailer-limit" else b""
+            self.request.sendall(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n" + close +
+                                 b"\r\n2\r\nok\r\n0\r\nX: " + b"a" * size + b"\r\n\r\n")
         elif path == b"/late-first":
             self.request.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nfirst")
             data = b""
@@ -369,6 +372,7 @@ def check_http_disconnect(work, cfg):
         assert [item[0] for item in requests] == [b"/clean", b"/reset", b"/fin", b"/queued", b"/late-first", b"/late-second", b"/partial-fin", b"/informational-fin", b"/bad-header", b"/trailer-limit", b"/big-trailer", b"/clean"], requests
         assert requests[2][1] is not requests[3][1] and requests[3][2] >= server.fin_sent, requests
         assert requests[4][1] is requests[5][1], requests
+        assert requests[9][1] is not requests[10][1] and requests[10][1] is not requests[11][1], requests
         print("HTTP disconnect PASS: close-delimited RST and queued request after FIN", flush=True)
     finally:
         server.fin_start.set()
