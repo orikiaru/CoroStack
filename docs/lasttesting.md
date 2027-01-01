@@ -86,24 +86,22 @@ Linux 单线程首轮因文件旧 mtime 复用了不含 TRACE 解析的旧对象
 
 最终括号内流式日志版本的 `log-output` 专项在 Windows 和远程 Linux 单、多线程四路均通过，归属清理成功；覆盖前置、覆盖、摘除恢复及百分号原样输出和 printf。Windows 结果为 `.local/log-output-win-20261208/{mt,st}-atomic`，Linux 为 `~/openidea-test-results/log-restore-{mt,st}`。上述业务 `all` 对应较早版本，最终版本本次只运行该专项。
 
-## 全量（2026-12-21，f1dbd329 加工作区改动）
+## 全量（2027-01-02，a7d65eb 加工作区改动）
 
-受测 HEAD `f1dbd3290a78f8ae768fa86dd7c2b96baa223d44` 加工作区改动。四路均为 Release，启用测试钩子并使用 clean-first，测试前后按进程归属清理成功。测试后只调整说明、注释和文档。四路 summary 均为 `passed=true`、`completed=true`；独立数据库链接目标均通过。
+日期为本机 UTC+8，执行时为 2027-01-01 UTC。受测 HEAD `a7d65eb19fc40421d58041a2012565e9f2a29347` 加本轮工作区。`cbaselib`、`framework.cmake`、`modules` 和 `tools` 的 24 个变更文件去掉 Markdown 与 `.gitattributes` 后按路径排序、拼接原始字节，SHA-256 为 `6854e653834bb9ec2fd46f0a0e8c5ac7f611774c90d78ef9e4a45fee47c17388`。四路均为 Release、clean-first，数据库链接检查和前后归属清理通过；未运行真实 MySQL 专项。
 
-| 平台 | 线程 | 业务 `all` | CPU 与频率 | 结果目录 |
+| 平台 | 线程 | 矩阵 / 业务 `all` | CPU 与实测频率 | 结果 |
 | --- | --- | --- | --- | --- |
-| Windows MSVC x64 | 多线程 | 27 项通过，1 项跳过 | AMD Ryzen 7 9800X3D，运行期间性能计数器三次采样均为 4700 MHz | `docs-20261211/windows-mt/windows-mt/` |
-| Windows MSVC x64 | 单线程 | 27 项通过，1 项跳过 | 同上 | `docs-20261211/windows-st/windows-st/` |
-| 远程 Linux GCC 13 | 多线程 | 28/28 通过，ASan 通过 | Intel Xeon Platinum 8255C，采样 2494.14 MHz | `~/CoroStack-test-results/mt-offset4000-20261221T153217Z` |
-| 远程 Linux GCC 13 | 单线程 | 28/28 通过，ASan 通过 | Intel Xeon Gold 6271C，采样 2593.904 MHz | `~/CoroStack-test-results/linux-st-20261221T152358Z` |
+| Windows MSVC x64 | 多线程 | 22 步通过；27 项通过、1 项跳过 | AMD Ryzen 7 9800X3D，4700 MHz | `kcp-trailer-win-20270101/windows-mt` |
+| Windows MSVC x64 | 单线程 | 21 步通过；27 项通过、1 项跳过 | 同上 | `kcp-trailer-winst-alone-20270101/windows-st` |
+| WSL Ubuntu 24.04 / GCC 13.3 | 多线程 | 23 步、28/28 项通过，ASan 通过 | 同一 CPU，4699.912 MHz | `.local/kcp-trailer-wsl-mt/linux-mt` |
+| WSL Ubuntu 24.04 / GCC 13.3 | 单线程 | 22 步、28/28 项通过，ASan 通过 | 同上 | `.local/kcp-http-fixed-wsl-linux-st/linux-st` |
 
-Windows 两路矩阵分别为 22 步和 21 步，均退出 0；跳过的 `tcp-error-rearm` 仅适用于 Unix libuv POLLERR。表中的 Windows 路径相对于 Windows 结果根目录；目录名中的 `20261211` 只是标签，实际日志时间为 2026-12-21。Linux 多线程矩阵 23 步、单线程矩阵 22 步均退出 0；两台机器的 localhost 只有 IPv4，双栈回退子项受环境阻塞，显式 IPv6 检查通过。
+Windows 跳过的 `tcp-error-rearm` 仅适用于 Unix libuv POLLERR。WSL 的 localhost 只有 IPv4，双栈回退子检查受环境阻塞，显式 `::1` 检查通过。四路包括 KCP 可靠消息、边界与回调关闭、旧会话回收，以及 HTTP 断线检查；四路 KCP 回调关闭均为 `plain_pending=0 ack_pending=0 callback=0 delivered=1 released=1`，`opened=5/5`，停服 `closed_mask=3`。
 
-Linux 多线程首轮 `~/CoroStack-test-results/mt-20261221T152414Z` 因端口 16379 被其他项目的 Redis 占用而在预检失败，未运行业务用例；保留该进程后，使用 `--port-offset 4000` 重跑并通过。
+远程单线程初轮使用旧 HTTP 夹具时出现 `large=-3`。Windows 单、多线程和 WSL 单线程在同一 webclient 产物上以可控晚到 FIN 做旧、新夹具对照，验证旧夹具复用旧连接而修正后关闭旧连接并处理超限 trailer。Windows 并行单线程初轮另出现缓存 RPC 超时 `cached=-2 mark=-841`；日志里的 874 ms 是并行缺失查询的耗时。保持时限和源码不变后单路完整复测通过，首轮根因未确定。
 
-Windows 另以 MSVC 的 `/Zs` 对首页 14 个 C++ 块组成的示例按单、多线程两种配置检查，均通过；最终 clang-format 检查 265 个文件通过。多线程副本额外验证首页回声命令，`total=1000000 ok=1000000 mismatch=0 rpc_fail=0`；HTTP `/health` 返回 200 和 `ok`；`web-coro` 通过 HTTP、RPC、Redis、WebSocket 队列及租约交接检查。额外验证前后按归属清理成功，日志位于 `.local/brand-headers/`。
-
-本次未运行真实 MySQL、WSL 全量或压力专项。以下记录属于历史版本，不作为本次覆盖。
+Windows 独立外部工程的 IPv4/IPv6 双进程单、多线程交叉配对共 8 组通过。另在 Windows 多线程同一用例中独立对照发送通知计数：修正前两项均为 `18446744073709551608`，修正后均为 0。格式检查 268 个文件、单继承检查 313 个自有 C++ 文件及字段检查器自测通过；libclang 扫描有 312 条存量提示，未落在本次新增行。未运行压力专项，真实跨公网 P2P、NAT 映射变化和断线重协商尚未验证。
 
 ### 历史全量（2026-12-11，46fcc1e 加工作区改动）
 

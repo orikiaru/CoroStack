@@ -78,12 +78,38 @@ static int32_t CheckPollWrongThread()
 class PollUdpCloseProbe : public ::OI::Rpc::ProtoSessionManager
 {
   public:
+	sid_t iOriginal = INVALID_SID;
+	sid_t iReplacement = INVALID_SID;
+	std::atomic<int32_t> iReleased{0};
+
+	void OnDelSession(const ::OI::Net::Session* pPeer) override
+	{
+		if (pPeer->GetSessionID() == iOriginal)
+		{
+			iReleased.fetch_or(1);
+		}
+		if (pPeer->GetSessionID() == iReplacement)
+		{
+			iReleased.fetch_or(2);
+		}
+	}
+
 	int32_t Pause()
 	{
 		return ::OI::Net::Poll::GetInstance().StartListener([](void* pArgument) -> int32_t
 		{
 			auto* pProbe = static_cast<PollUdpCloseProbe*>(pArgument);
 			if (!pProbe->pUdpChannel || pProbe->pUdpChannel->iEventMask == 0)
+			{
+				return OI_ERR_FAIL;
+			}
+			// 同一轮 poll 中关闭并重新打开，旧回收回调还没运行。它不能删除新登记。
+			::OI::Net::KcpTicket stLocal;
+			::OI::Net::KcpTicket stOther;
+			if (pProbe->CloseSession(pProbe->iOriginal) != OI_OK ||
+			    ::OI::Net::KCPSession::CreatePair(stLocal, stOther) != OI_OK ||
+			    pProbe->OpenPeer("127.0.0.1", std::to_string(pProbe->LocalPort()), pProbe->iReplacement) != OI_OK ||
+			    pProbe->iReplacement == pProbe->iOriginal || pProbe->EnableKcp(pProbe->iReplacement, stLocal) != OI_OK)
 			{
 				return OI_ERR_FAIL;
 			}
@@ -104,11 +130,24 @@ static int32_t CheckPollUdpClose()
 		std::fprintf(stderr, "poll udp close setup start=%d port=%u\n", iStart, (unsigned)iPort);
 		return OI_ERR_FAIL;
 	}
+	::OI::Net::KcpTicket stFirst;
+	::OI::Net::KcpTicket stSecond;
+	if (::OI::Net::KCPSession::CreatePair(stFirst, stSecond) != OI_OK ||
+	    stManager.OpenPeer("127.0.0.1", std::to_string(iPort), stManager.iOriginal) != OI_OK ||
+	    stManager.EnableKcp(stManager.iOriginal, stFirst) != OI_OK)
+	{
+		std::fprintf(stderr, "poll udp close kcp setup failed\n");
+		return OI_ERR_FAIL;
+	}
 	const int32_t iPause = stManager.Pause();
 	const int32_t iClose = ::OI::Net::Poll::GetInstance().StopAndJoin();
-	std::printf("poll udp close bound=1 paused=%d loop=%d\n", iPause == OI_OK ? 1 : 0, iClose);
+	::OI::Net::NetAddr stAddress;
+	const bool bReleased = stManager.iReleased == 3 && stManager.GetPeerAddr(stManager.iOriginal, stAddress) == OI_ERR_NOT_FOUND &&
+	                       stManager.GetPeerAddr(stManager.iReplacement, stAddress) == OI_ERR_NOT_FOUND;
+	std::printf("poll udp close bound=1 paused=%d loop=%d kcp_released=%d closed_mask=%d\n",
+	    iPause == OI_OK ? 1 : 0, iClose, bReleased, stManager.iReleased.load());
 	std::fflush(stdout);
-	if (iPause == OI_OK && iClose == 0)
+	if (iPause == OI_OK && iClose == 0 && bReleased)
 	{
 		return OI_OK;
 	}

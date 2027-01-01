@@ -46,6 +46,7 @@ set(MODULE_SRCS
         src/test_schedule.cpp
         src/test_rpc_pending.cpp
         src/test_udp.cpp
+        src/test_kcp.cpp
         src/test_multi.cpp
     )
 #可执行程序
@@ -84,7 +85,7 @@ endif()
 target_link_libraries(ipcclient PUBLIC jsoncpp_static)
 
 if(SINGLE_THREAD)
-    target_link_libraries(ipcclient PUBLIC http_static)
+    target_link_libraries(ipcclient PUBLIC http_static kcp_static)
 else()
-    target_link_libraries(ipcclient PUBLIC http_m_static)
+    target_link_libraries(ipcclient PUBLIC http_m_static kcp_m_static)
 endif()

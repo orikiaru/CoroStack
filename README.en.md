@@ -423,7 +423,7 @@ OI::Rpc::RpcTask CheckDatagram(OI::Rpc::ProtoSessionManager& stUdp)
 }
 ```
 
-Pass a manager already bound to a local UDP address. Each datagram must contain complete frames, and packet loss can still cause timeouts. [See the UDP tests](modules/ipcclient/src/test_udp.cpp).
+Pass a manager already bound to a local UDP address. Each datagram must contain complete frames, and packet loss can still cause timeouts. Optionally enable [reliable UDP on the same port](docs/cbaselib/udp.md#同端口可靠-udp) on the existing sid. [See the UDP tests](modules/ipcclient/src/test_udp.cpp).
 
 </details>
 

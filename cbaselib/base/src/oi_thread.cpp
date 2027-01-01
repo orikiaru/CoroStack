@@ -200,7 +200,7 @@ void ThreadPool::FinishStop()
 			ReportTaskError(std::current_exception());
 		}
 	}
-	::OI::Net::Poll::GetInstance().CloseTcpSessions();
+	::OI::Net::Poll::GetInstance().CloseNetworkSessions();
 	{
 		::OI::Thread::MutexGuard stLock(stStopMutex);
 		bStop.store(true);

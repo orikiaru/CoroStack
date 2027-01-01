@@ -190,6 +190,7 @@ classDiagram
     SessionManager o-- AcceptChannel : pAcceptChannel
     SessionManager o-- UDP_Channel : pUdpChannel
     SessionManager o-- UDP_Channel : m_mUdpPeers
+    UDP_Channel *-- "0..1" KCPSession : m_pKcp
     Session --> Channel : pChannel
     Channel --> Session : pSession
     Channel *-- NetSocket : stSocket
@@ -204,7 +205,7 @@ classDiagram
     ProtoSessionManager ..> RpcCallManager : OnSessionClosed 时 FailSession
 ```
 
-监听口是 `AcceptChannel`，不是会话。UDP 绑定口是 `pUdpChannel`，每个对端再有一条 `UDP_Channel` 和一条会话。`ServiceGroup` 不是管理器，会话进 `pOwner` 的表。
+监听口是 `AcceptChannel`，不是会话。UDP 绑定口是 `pUdpChannel`，每个对端再有一条 `UDP_Channel` 和一条会话。对端通道可选持有一个 `KCPSession` 作为协议状态，升级不新建 sid 或管理器。`ServiceGroup` 不是管理器，会话进 `pOwner` 的表。
 
 ## RPC 等待与停服
 

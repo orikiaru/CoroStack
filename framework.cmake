@@ -55,6 +55,11 @@ add_subdirectory("${BASE_LIB_PATH}/3rd/libuv" EXCLUDE_FROM_ALL)
 add_subdirectory("${BASE_LIB_PATH}/3rd/hiredis" EXCLUDE_FROM_ALL)
 add_subdirectory("${BASE_LIB_PATH}/3rd/jsoncpp" EXCLUDE_FROM_ALL)
 add_subdirectory("${BASE_LIB_PATH}/3rd/wslay" EXCLUDE_FROM_ALL)
+# skywind3000/kcp 2.1.1 (fbd716b257628036375b94061a38a188ea4ed0c8).
+# Keep third-party C out of the framework's C++ flags and Windows prefix header.
+add_library(oi_ikcp STATIC EXCLUDE_FROM_ALL "${BASE_LIB_PATH}/3rd/kcp/ikcp.c")
+target_include_directories(oi_ikcp SYSTEM PUBLIC "${BASE_LIB_PATH}/3rd/kcp")
+target_compile_definitions(oi_ikcp PUBLIC IWORDS_MUST_ALIGN=1)
 if(MSVC AND TARGET uv_a)
 	target_compile_options(uv_a PRIVATE /W0)
 endif()
@@ -148,7 +153,7 @@ function(oi_add_framework_programs runtime_dir)
 			COMMAND ${CMAKE_COMMAND} -E make_directory "${oi_sdk_output}"
 			COMMAND ${CMAKE_COMMAND} -E copy_if_different ${OI_SDK_RUNTIME} "${oi_sdk_output}"
 			VERBATIM)
-		foreach(oi_target tls_static tls_m_static db_static db_m_static)
+		foreach(oi_target tls_static tls_m_static kcp_static kcp_m_static db_static db_m_static)
 			add_dependencies(${oi_target} oi_sdk_runtime)
 		endforeach()
 	elseif(WIN32 AND OI_ENABLE_MYSQL)

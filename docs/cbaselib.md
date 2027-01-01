@@ -18,7 +18,7 @@
 | 协程 | [协程](cbaselib/coro.md) | [`StartTask`](../cbaselib/base/inc/oi_coro.h#L784) |
 | 请求回包 | [RPC](cbaselib/rpc.md) | [`RpcCall`](../cbaselib/proto/inc/oi_rpc_coro.h#L617) |
 | 单向消息 | [单向消息](cbaselib/notify.md) | [`Notify`](../cbaselib/proto/inc/oi_rpc_session_manager.h#L186) |
-| UDP | [UDP](cbaselib/udp.md) | [`OpenPeer`](../cbaselib/net/inc/oi_session_manager.h#L167) |
+| UDP | [UDP](cbaselib/udp.md) | [`OpenPeer`](../cbaselib/net/inc/oi_session_manager.h#L168) |
 | Redis | [Redis](cbaselib/redis.md) | [`RedisGet`](../cbaselib/redis/inc/oi_redis_string.h#L12) |
 | 数据库 | [数据库](database.md) | 连接池、参数绑定与事务 |
 | HTTP 客户端 | [HTTP](cbaselib/http.md) | [`Client::Get`](../cbaselib/http/inc/oi_http.h#L84) |
@@ -39,6 +39,8 @@
 `net` 是网络，类型在 `OI::Net`。`Poll` 包 libuv 的事件循环。文件读写改走 Linux io_uring、Windows IOCP 已排期，套接字和文件共用这条完成队列，见 [异步 IO](async-io.md)，现在还没改。`NetSocket`、`AcceptChannel`、`ConnectChannel`、`TcpChannel` 负责监听、连接和收发。`Session` 和 `SessionManager` 管一类连接，组件配置里的 ip、port、type 从这里读。ip 可以是 IPv4、IPv6 或域名。监听只认字面地址。普通 TCP 客户端连接域名时由 poll 发起解析，有 IPv4 时只选其中一个 IPv4，否则只选一个 IPv6；本次连接失败不会顺拨其他候选。解析结果用于本次连接，不覆盖配置中的域名，重连时重新解析。HTTP 客户端另有候选地址顺拨，不能据此推断通用 TCP 也支持。`SendBytes` 只在查会话表时持管理器锁，拷贝数据在锁外、持会话锁做；会话带引用计数，通道销毁时先断开会话到通道的指针再释放引用。创建套接字、绑定地址和启动监听失败分别返回 `OI_ERR_SOCKET`、`OI_ERR_BIND`、`OI_ERR_LISTEN`，原始系统原因保留在日志。TCP 监听在 Linux 上于 `bind` 前打开 `SO_REUSEADDR`，在 Windows 上使用 `SO_EXCLUSIVEADDRUSE`，防止重叠地址的另一个监听抢占端口。进程退出后旧连接可能留在 `TIME_WAIT`；实际重启行为以对应平台回归为准。客户端连出去不走 `bind`。按服务名发现地址在 [服务注册](registry.md)。表由 `registry` 进程管，存在 Redis，应用只连 registry。配置里写了 `<名字>.service` 时，`SessionManager::Init` 先向 registry 查，查不到再用同一段的 ip/port。监听方在 `StartServer` 成功后登记，在线心跳由 `RegistryClient` 的单例秒更新 `OnSecondUpdate` 报告。空间按 registry 的 `[Registry] project/env` 分开。
 
 `type = "udp"` 的组件是 `UDP_Channel`：`StartServer` 和 `StartClient` 都只绑定本端口，绑定通道是唯一读取数据报的通道，这时还没有会话；`co_await StartClient()` 可等待绑定结果。按对端地址各开一条会话和发送通道，每条通道拥有由绑定套接字复制的独立描述符，源端口一致。业务发送时按 sid 选择对端。会话从 `CloneSession` 克隆，业务照常走 `Session` 和 RPC，不碰裸包。端口填 `"0"` 由系统分配，`LocalPort()` 取实际端口。启动不会隐式指定远端；主动发用 `OpenPeer(ip, port, sid)` 显式指定对端并输出会话号，成功返回 `OI_OK`，失败保留原输出，同一地址重复打开返回同一条，地址只认字面 IPv4/IPv6。`GetPeerAddr(sid, addr)` 取对端地址，新会话的 `OnAddSession` 回调中即可查询。发送按 sid 入队，返回成功表示已接纳；相邻 RPC/Notify 完整帧可自动合并，目标大小 1200 字节，超过目标的单帧仍单独发送；原始数据每次独立发送，即使外观像帧也不合并。端口以一个 peer 到通道的哈希表管理对端，遍历有包的通道，每个 peer 使用独立队列；遇到 `EAGAIN` 保留队首，等可写后重试。超过 IPv4 的 65507 字节或 IPv6 的 65527 字节、队列繁忙或 sid 已失效时立即拒绝。入队后本地发送发生硬错误会丢弃该数据报，不自动重发，也不调用 `OnBytesSend`；只有 `sendto` 接受整包才刷新活跃时间。入队成功不表示对端已收到；收到的数据报按整帧解析，坏包只丢这一个，不断会话、不起残包计时。管理器按 `idle_timeout_ms` 检查会话活跃时间（默认 60000），期间没收没发就关会话并走 `OnDelSession`。待发队列里还没发出去的包随会话丢掉，入队成功不保证送达。之后再来包或再 `OpenPeer` 会建新会话。UDP 绑定不开 `SO_REUSEADDR`，两个进程抢不到同一个口；Windows 关掉了 ICMP 端口不可达导致的 `WSAECONNRESET`。UDP 口不向 registry 登记。
+
+同一 UDP 绑定可将不同对端的已有会话分别升级为 KCP 可靠收发，升级保留原 sid；升级后普通探测仍走独立数据报入口。票据交换、认证边界和链接方式见 [同端口可靠 UDP](cbaselib/udp.md#同端口可靠-udp)。
 
 `proto` 是自有协议，类型在 `OI::Rpc`。`Protocol` 是协议基类，`Rpc` 是远程调用。`oi_rpc_coro.h` 是协程任务和 RPC 等待。`ProtoClientManager` 只连一台，只在第一次连上前暂存调用。同名多台每台各连一条用 `ProtoMultiClientManager`，见 [服务注册](registry.md) 的「每台各连一条」。按服务名的无状态调用走进程内唯一的 `RouteManager`：`Call`、`CallAll`、`CallMany` 和对应的 `Notify`。一条出站连接的状态（建连、暂存、补发、重连）在 `oi_rpc_peer.h` 的 `PeerConnection`，多连接客户端和路由连接池共用；这两处断线后会暂存并在重连后补发。收包按协议号交给 `RpcCallManager::Deliver`。请求在 poll 线程解开后再启动处理协程，回包在 `FinishSlot` 里解开后再唤醒等待方。请求用接收方管理器的 `FindRpcHandler` 查自己的处理表，不再按协议号克隆存根。组包用 `EncodePbFrame`，收包在会话里直接拆帧。`proto_tool` 是 cmake 时跑的 Python 生成器，输入是 `.proto` 文本。协议解码目前生成宏字段表，编译更便宜；运行更快的 `switch` 编译更贵，由使用方自己选，测量见 [字段分发](pb-dispatch.md)。
 
@@ -203,7 +205,7 @@ if (iRangeRet != OI_OK)
 
 `port` 是套接字的平台差异。`port/win` 给 MSVC 补头文件。
 
-`3rd` 放进来一起编的第三方代码：`cpptoml`、`libuv`、`hiredis`、`jsoncpp`、`wslay`。`webserver` 使用基础库 HTTP 服务端监听端口，WebSocket 使用 Wslay 处理帧；JSON 只用 JsonCpp。Windows 的事件循环用 libuv 自己的实现。
+`3rd` 放进来一起编的第三方代码：`cpptoml`、`libuv`、`hiredis`、`jsoncpp`、`wslay`、`kcp`。KCP 来自 [skywind3000/kcp](https://github.com/skywind3000/kcp) 的 2.1.1 标签（提交 `fbd716b257628036375b94061a38a188ea4ed0c8`），采用 MIT 许可，许可证保留在 [`cbaselib/3rd/kcp/LICENSE`](../cbaselib/3rd/kcp/LICENSE)。`webserver` 使用基础库 HTTP 服务端监听端口，WebSocket 使用 Wslay 处理帧；JSON 只用 JsonCpp。Windows 的事件循环用 libuv 自己的实现。
 
 `include` 是给业务包含的汇总头：`oi_header.h`、`oi_base.h`、`oi_net.h`。
 

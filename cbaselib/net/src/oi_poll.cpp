@@ -24,6 +24,7 @@
 #include "oi_channel.h"
 #include "oi_session.h"
 #include "oi_tcp_channel.h"
+#include "oi_udp_channel.h"
 #include "oi_fifo_channel.h"
 #include "oi_thread.h"
 #include "oi_header.h"
@@ -52,6 +53,7 @@ struct IoWatch
 	int32_t iPausedMask = 0;
 	std::atomic<Channel*> pChannel{nullptr};
 	TCP_Channel* pOwnedTcp = nullptr;
+	UDP_Channel* pBoundUdp = nullptr;
 	std::shared_ptr<IoWatch> pNextAtStop; // 停服时串起已有登记，关闭回调重入也不会使下一项失效。
 	net_socket_t iDescriptor = INVALID_SOCKET_ID;
 	int32_t iMask = 0;
@@ -295,7 +297,7 @@ struct Poll::State
 	// 只有 loop 增删。后台注销也须安全查表，单线程的掩码读写不取此锁。
 	::OI::Thread::NativeMutex stWatchLock;
 	std::unordered_map<Channel*, std::shared_ptr<IoWatch>> mWatches;
-	bool bTcpSessionsClosed = false; // 只在 poll 线程读写。
+	bool bNetworkSessionsClosed = false; // 只在 poll 线程读写。
 #ifndef _SINGLE_THREAD_
 	::OI::Thread::NativeMutexCond stRemoved;
 #endif
@@ -460,7 +462,9 @@ struct Poll::State
 		}
 		Drain();
 		// 初始化失败也可能已有连接，直接 StopAndJoin 时同样释放。
-		GetInstance().CloseTcpSessions();
+		GetInstance().CloseNetworkSessions();
+		// 直接 StopAndJoin 也要执行可靠会话投递的销毁，再拆绑定口和计时器。
+		Drain();
 		pWakeup.reset();
 		{
 			::OI::Thread::NativeMutexGuard stGuard(stWatchLock);
@@ -810,12 +814,13 @@ void Poll::PauseEvents(Channel* pChannel, unsigned iMilliseconds)
 	ChangeEvents(pChannel, 0, IO_EV_REG);
 }
 
-void Poll::AdoptWatchTimer(Channel* pChannel, uv_timer_s* pTimer)
+void Poll::AdoptWatchTimer(UDP_Channel* pChannel, uv_timer_s* pTimer)
 {
 	assert(InLoopThread());
 	auto& stWatch = *m_pState->mWatches.at(pChannel);
 	assert(!stWatch.pTimer);
 	stWatch.pTimer = pTimer;
+	stWatch.pBoundUdp = pChannel;
 }
 
 int32_t Poll::IOEventRegister(Channel* pPointer, bool bAllowRead, bool bAllowWrite)
@@ -875,11 +880,11 @@ void Poll::DrainStopOutput(void (*fnDone)())
 	}
 }
 
-void Poll::CloseTcpSessions()
+void Poll::CloseNetworkSessions()
 {
 	assert(InLoopThread());
 	auto& stState = *m_pState;
-	if (stState.bTcpSessionsClosed)
+	if (stState.bNetworkSessionsClosed)
 	{
 		return;
 	}
@@ -888,20 +893,28 @@ void Poll::CloseTcpSessions()
 		::OI::Thread::NativeMutexGuard stGuard(stState.stWatchLock);
 		for (const auto& [pChannel, pWatch] : stState.mWatches)
 		{
-			if (pWatch->pOwnedTcp)
+			if (pWatch->pOwnedTcp || pWatch->pBoundUdp)
 			{
 				pWatch->pNextAtStop = std::move(pNext);
 				pNext = pWatch;
 			}
 		}
-		stState.bTcpSessionsClosed = true;
+		stState.bNetworkSessionsClosed = true;
 	}
 	// 关闭通知可以重入管理器并摘掉另一个通道，每次先核对这份登记仍有效。
 	while (pNext)
 	{
 		auto pWatch = std::move(pNext);
 		pNext = std::move(pWatch->pNextAtStop);
-		if (pWatch->pChannel.load())
+		if (!pWatch->pChannel.load())
+		{
+			continue;
+		}
+		if (pWatch->pBoundUdp)
+		{
+			pWatch->pBoundUdp->ClosePeersOnStop();
+		}
+		else
 		{
 			pWatch->pOwnedTcp->CloseOnStop();
 		}
@@ -912,7 +925,7 @@ int32_t Poll::RegisterOnLoop(Channel* pChannel, int32_t iMask, TCP_Channel* pOwn
 {
 	assert(InLoopThread());
 	auto& stState = *m_pState;
-	if (pOwnedTcp && stState.bTcpSessionsClosed)
+	if (pOwnedTcp && stState.bNetworkSessionsClosed)
 	{
 		return OI_ERR_CANCELLED;
 	}

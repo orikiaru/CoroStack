@@ -15,6 +15,7 @@ namespace Net
 
 class Channel;
 class TCP_Channel;
+class UDP_Channel;
 class SessionManager;
 
 // 套接字在 poll 上关心的事件。REG 表示读或写至少打开了一个。
@@ -33,11 +34,11 @@ class Poll
 	friend class ::OI::Thread::ThreadPool;
 	friend class UDP_Channel;
 	friend class SessionManager;
-	void CloseTcpSessions();
+	void CloseNetworkSessions();
 	void DrainStopOutput(void (*fnDone)());
 	// loop 接管已初始化的计时器，和本通道的 watch 一起关闭。
 	// The loop takes ownership of the initialized timer and closes it with the channel watcher.
-	void AdoptWatchTimer(Channel* pChannel, uv_timer_s* pTimer);
+	void AdoptWatchTimer(UDP_Channel* pChannel, uv_timer_s* pTimer);
 	struct State;
 	std::unique_ptr<State> m_pState;
 	Poll();

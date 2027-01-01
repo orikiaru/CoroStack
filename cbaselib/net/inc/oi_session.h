@@ -36,8 +36,15 @@ class Session
 	friend class Poll;
 	friend class NetChannel;
 	friend class UDP_Channel;
+	friend class KCPSession;
 	friend class SessionManager;
-	int32_t SendBuffered(const ::OI::Base::Bytes& stBytes, bool bFramed);
+	enum class SendMode
+	{
+		Bytes,
+		Frame,
+		UdpDatagram,
+	};
+	int32_t SendBuffered(const ::OI::Base::Bytes& stBytes, SendMode iMode);
 	friend class TCP_Channel;
 
   protected:
@@ -195,14 +202,14 @@ class Session
 		}
 		return 0;
 	}
-	// 还没写出去的字节数。
-	// Number of bytes still awaiting transmission.
+	// 待发送的字节数，含可靠 UDP 尚未确认的消息字节。
+	// Queued bytes, including unacknowledged reliable UDP payload.
 	size_t PendingSendBytes();
 	// 当前发送队列剩余额度；实际入队仍以 SendResult 的返回码为准。
 	// Remaining send capacity. SendResult reports whether the actual enqueue succeeded.
 	size_t SendCapacity();
-	// 通道写出这么多字节后扣掉排队计数。
-	// Deduct bytes written by the channel from the queued byte count.
+	// 普通通道写出或可靠 UDP 收到确认后扣减额度。UDP 回调不持会话锁，允许重入关闭。
+	// Release capacity after write or reliable UDP acknowledgment. UDP callbacks run outside the session lock and may close the session.
 	virtual void OnBytesSend(size_t iBytes);
 	virtual void ActiveClose() = 0; // 外部Mgr主动关闭调用,有锁,不会回调Mgr->CloseSession / Manager-initiated close under the lock, without a CloseSession callback
 

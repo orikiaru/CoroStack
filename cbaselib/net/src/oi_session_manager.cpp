@@ -459,6 +459,10 @@ uint16_t SessionManager::LocalPort() const
 
 Session* SessionManager::OpenUdpPeerLocked(const NetAddr& stAddr)
 {
+	if (pUdpChannel->m_bStopping)
+	{
+		return nullptr;
+	}
 	const std::string sEndpoint = stAddr.Endpoint();
 	auto it = m_mUdpPeers.find(sEndpoint);
 	if (it != m_mUdpPeers.end() && !it->second->pSession->IsClosed())
@@ -509,6 +513,10 @@ void SessionManager::CloseIdleUdpPeers()
 		::OI::Thread::MutexGuard stLock(m_stUdpPeerLock);
 		for (const auto& [sEndpoint, pChannel] : m_mUdpPeers)
 		{
+			if (pChannel->m_pKcp)
+			{
+				continue;
+			}
 			Session* pSessionLocal = pChannel->pSession;
 			const uint64_t iLast = pSessionLocal->iPeerActive.load(std::memory_order_relaxed);
 			if (iNow > iLast && iNow - iLast >= iIdle && !pSessionLocal->IsClosed())
@@ -524,7 +532,8 @@ void SessionManager::CloseIdleUdpPeers()
 		{
 			::OI::Thread::MutexGuard stLock(pSessionLocal->stLocker);
 			const uint64_t iLast = pSessionLocal->iPeerActive.load(std::memory_order_relaxed);
-			if (iNow <= iLast || iNow - iLast < iIdle || pSessionLocal->IsClosed())
+			if (iNow <= iLast || iNow - iLast < iIdle || pSessionLocal->IsClosed() ||
+			    static_cast<UDP_Channel*>(pSessionLocal->pChannel)->m_pKcp)
 			{
 				continue;
 			}
@@ -558,6 +567,22 @@ int32_t SessionManager::OpenPeer(const std::string& sIp, const std::string& sPor
 	}
 	iSessionId = pPeer->GetSessionID();
 	return OI_OK;
+}
+
+bool SessionManager::IsKcpReady(sid_t iSessionId)
+{
+	if (Poll::GetInstance().CheckThreadAccess("SessionManager::IsKcpReady") != OI_OK || !pUdpChannel)
+	{
+		return false;
+	}
+	::OI::Thread::MutexGuard stLock(stLocker);
+	auto it = mSessionMap.find(iSessionId);
+	if (it == mSessionMap.end() || it->second->IsClosed() || !it->second->stPeerAddr.IsValidAttr())
+	{
+		return false;
+	}
+	const auto* pChannel = static_cast<UDP_Channel*>(it->second->pChannel);
+	return pChannel && pChannel->m_pKcp && pChannel->m_pKcp->Ready();
 }
 
 int32_t SessionManager::GetPeerAddr(sid_t iSessionId, NetAddr& stAddr)
@@ -617,15 +642,20 @@ int32_t SessionManager::SendBytes(sid_t iSessionId, const ::OI::Base::Bytes& stD
 
 int32_t SessionManager::SendBytesResult(sid_t iSessionId, const ::OI::Base::Bytes& stData)
 {
-	return SendToSession(iSessionId, stData, false);
+	return SendToSession(iSessionId, stData, Session::SendMode::Bytes);
 }
 
 int32_t SessionManager::SendFrame(sid_t iSessionId, const ::OI::Base::Bytes& stData)
 {
-	return SendToSession(iSessionId, stData, true);
+	return SendToSession(iSessionId, stData, Session::SendMode::Frame);
 }
 
-int32_t SessionManager::SendToSession(sid_t iSessionId, const ::OI::Base::Bytes& stData, bool bFramed)
+int32_t SessionManager::SendUdpDatagram(sid_t iSessionId, const ::OI::Base::Bytes& stData)
+{
+	return SendToSession(iSessionId, stData, Session::SendMode::UdpDatagram);
+}
+
+int32_t SessionManager::SendToSession(sid_t iSessionId, const ::OI::Base::Bytes& stData, Session::SendMode iMode)
 {
 	const int32_t iThreadStatus = Poll::GetInstance().CheckThreadAccess("SessionManager::SendBytesResult");
 	if (iThreadStatus != OI_OK)
@@ -650,9 +680,13 @@ int32_t SessionManager::SendToSession(sid_t iSessionId, const ::OI::Base::Bytes&
 		pSession->Release();
 	};
 	std::unique_ptr<Session, decltype(fnRelease)> pHeld(pSessionLocal, fnRelease);
-	if (bFramed && pSessionLocal->stPeerAddr.IsValidAttr())
+	if (iMode == Session::SendMode::UdpDatagram && !pSessionLocal->stPeerAddr.IsValidAttr())
 	{
-		return pSessionLocal->SendBuffered(stData, true);
+		return OI_ERR_INVALID_ARGUMENT;
+	}
+	if (iMode != Session::SendMode::Bytes && pSessionLocal->stPeerAddr.IsValidAttr())
+	{
+		return pSessionLocal->SendBuffered(stData, iMode);
 	}
 	return pSessionLocal->SendResult(stData);
 }

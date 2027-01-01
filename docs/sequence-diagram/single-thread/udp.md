@@ -2,13 +2,15 @@
 
 收发都在 poll 线程。单线程的 poll 就是主线程。`OpenPeer` 和打开写事件当场完成。别的线程进来返回 `OI_ERR_WRONG_THREAD`。
 
+已有 UDP 会话可用 `EnableKcp` 升级，沿用地址表和 sid；认证挑战、定时更新、收包和回收由 poll 驱动。升级后普通数据报交给 `OnUdpDatagram`，不进入 RPC 或刷新活动时间；可靠前缀的未配对或认证失败包不回落普通 UDP。以下收发与 idle 路径描述未升级的普通 UDP，票据和升级流程见 [UDP 接口](../../cbaselib/udp.md#同端口可靠-udp)。
+
 ## 绑定并建对端
 
 `StartServer` 经 `StartAccept` 的 UDP 分支，`StartClient` 经 `StartConnect` 的 UDP 分支，都进 `UDP_Channel::StartBind`。已经有绑定通道时，`StartClient` 直接成功，不再绑一次。只绑本端，不指定远端，不开 `SO_REUSEADDR`。端口 0 用 `getsockname` 得到的端口，`LocalPort` 可读。绑定通道只注册读，会话还没有。
 
 `OpenPeer` 只认字面地址。还没绑定返回 `OI_ERR_CONNECT`，地址非法返回 `OI_ERR_INVALID_ARGUMENT`。失败不改输出 sid。同一端点已有未关闭会话就复用。否则 dup 绑定套接字，新建会话和一条只用于发送的 `UDP_Channel`，源端口一致。dup 失败返回空，`OpenPeer` 返回 `OI_ERR_SOCKET`。
 
-空闲定时器挂在绑定上。`idle_timeout_ms` 小于 4000 时，周期取它的四分之一，至少 1 毫秒，否则 1000 毫秒。回调是 `CloseIdleUdpPeers`。
+空闲定时器挂在绑定上。`idle_timeout_ms` 小于 4000 时，周期取它的四分之一，至少 1 毫秒，否则 1000 毫秒。回调是 `UDP_Channel::OnTimer`，按原空闲周期调用 `CloseIdleUdpPeers`；启用 KCP 后还驱动可靠状态更新。
 
 ```mermaid
 sequenceDiagram
@@ -28,7 +30,7 @@ sequenceDiagram
     Bind->>Main: 只注册读，当场 uv_poll_start
     Note over Bind: 会话还没有
     Bind->>Main: uv_timer
-    Note over Main: idle 小于 4000 取 idle/4，至少 1，否则 1000 毫秒，回调 CloseIdleUdpPeers
+    Note over Main: idle 小于 4000 取 idle/4，至少 1，否则 1000 毫秒，回调 OnTimer，按原空闲周期检查普通 UDP
     Note over Main: 绑定返回之后，要发给哪个对端再 OpenPeer
 
     Main->>Mgr: OpenPeer 字面地址
@@ -50,7 +52,7 @@ sequenceDiagram
     end
 ```
 
-`CloseIdleUdpPeers` 用 `SteadyMilliseconds` 比 `idle_timeout_ms`，默认 60000。先退出对端表的锁，再拿会话锁复查。复查不过就留下。仍到期且未关闭，标 `bPeerIdleExpired`，再 `PassiveClose(ETIMEDOUT)`。`Close` 里 `AllowSend` 看见会话已不是连接中，清掉待发包并退额度，然后 `PostOnLoop`。下一轮 poll 才 `RecycleUdpPeer`：只摘自己那一项，再删掉发送通道。新会话已经顶掉同一端点时，不删新项。已经标过期再入队，直接 `OI_ERR_CONNECT` 并退额度。
+`CloseIdleUdpPeers` 跳过已升级的通道，用 `SteadyMilliseconds` 比 `idle_timeout_ms`，默认 60000。先退出对端表的锁，再拿会话锁复查。复查不过就留下。仍到期且未关闭，标 `bPeerIdleExpired`，再 `PassiveClose(ETIMEDOUT)`。`Close` 里 `AllowSend` 看见会话已不是连接中，清掉待发包并退额度，然后 `PostOnLoop`。下一轮 poll 才 `RecycleUdpPeer`：只摘自己那一项，再删掉发送通道。新会话已经顶掉同一端点时，不删新项。已经标过期再入队，直接 `OI_ERR_CONNECT` 并退额度。
 
 ## 收一个数据报
 
@@ -105,7 +107,7 @@ sequenceDiagram
 
 IPv4 超过 65507、IPv6 超过 65527，立即拒绝。字节已经从发送缓冲取走的，`SendBuffered` 退还额度。队列从空变成非空时，给绑定通道当场打开写事件。
 
-`DataOut` 在绑定通道上。先撤写关注，拷贝对端表，再逐个 `Flush`。`Flush` 对该对端的 dup 套接字 `sendto`，一轮最多 8 个包。`EAGAIN` 留下队首，这一轮扫完后重新打开写事件。整包发出才 `OnBytesSend`，并刷新活跃时间。硬错误或没有整包发出：丢弃该包，退额度，不重发，不调 `OnBytesSend`。入队成功不表示对端已收到。
+`DataOut` 在绑定通道上。先撤写关注，拷贝对端表，再逐个 `Flush`。`Flush` 对该对端的 dup 套接字 `sendto`，一轮最多 8 个包。`EAGAIN` 留下队首，这一轮扫完后重新打开写事件。整包发出后先出队，在会话锁外调用 `OnBytesSend`，并刷新活跃时间。回调重入关闭时不会重复扣减额度。硬错误或没有整包发出：丢弃该包，退额度，不重发，不调 `OnBytesSend`。入队成功不表示对端已收到。
 
 ```mermaid
 sequenceDiagram
@@ -140,7 +142,8 @@ sequenceDiagram
             loop 直到 8 个包、队列空或 EAGAIN
                 Peer->>Os: 对这条 dup 套接字 sendto
                 alt 整包发出
-                    Peer->>Sess: OnBytesSend，刷新活跃时间
+                    Peer->>Peer: 整包出队
+                    Peer->>Sess: 锁外 OnBytesSend，刷新活跃时间
                 else EAGAIN
                     Note over Peer: 留下队首，结束这个对端
                 else 硬错误或没有整包发出
@@ -151,5 +154,36 @@ sequenceDiagram
         opt 还有没发完的
             Bind->>Main: 重新打开写事件，当场 uv_poll_start
         end
+    end
+```
+
+## 同一会话升级可靠收发
+
+单线程在 poll 线程完成升级。两端各自启用后，未确认的可靠消息先排队；认证挑战定期重试，确认成功后才交给 KCP。普通探测不会刷新可靠会话的活动时间。
+
+```mermaid
+sequenceDiagram
+    participant App as 主线程
+    participant Peer as 原 UDP 对端通道
+    participant Poll as poll 定时器和绑定通道
+    participant Remote as 对端
+
+    App->>Peer: EnableKcp 原 sid 与本端票据
+    Note over Peer: 保留会话、sid 和地址表项
+    App->>Peer: 按原 sid 提交可靠消息
+    Note over Peer: 未确认时排队
+    loop 未确认时重试
+        Poll->>Remote: 认证挑战
+        Remote-->>Poll: 认证回显
+    end
+    Note over Peer: 本端收到匹配回显后就绪
+    Poll->>Remote: KCP 数据与重传
+    Remote-->>Poll: 认证 KCP ACK
+    Poll->>Peer: 锁外 OnBytesSend，按确认净荷退额度
+    Note over Peer: 回调重入关闭不会重复扣减
+    Remote-->>Poll: 普通 UDP 数据报
+    Poll->>App: OnUdpDatagram，不进 RPC、不续期
+    opt 对端活动超时
+        Poll->>Peer: PassiveClose，回收原会话
     end
 ```

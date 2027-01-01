@@ -22,10 +22,10 @@ int32_t Session::Send(const ::OI::Base::Bytes& stBytes)
 
 int32_t Session::SendResult(const ::OI::Base::Bytes& stBytes)
 {
-	return SendBuffered(stBytes, false);
+	return SendBuffered(stBytes, SendMode::Bytes);
 }
 
-int32_t Session::SendBuffered(const ::OI::Base::Bytes& stBytes, bool bFramed)
+int32_t Session::SendBuffered(const ::OI::Base::Bytes& stBytes, SendMode iMode)
 {
 	const int32_t iThreadStatus = Poll::GetInstance().CheckThreadAccess("Session::SendResult");
 	if (iThreadStatus != OI_OK)
@@ -34,9 +34,15 @@ int32_t Session::SendBuffered(const ::OI::Base::Bytes& stBytes, bool bFramed)
 	}
 
 	::OI::Thread::MutexGuard stLock(stLocker);
-	if (IsClosed() || (bFramed && !pChannel))
+	if (IsClosed() || (iMode != SendMode::Bytes && !pChannel))
 	{
 		return OI_ERR_CONNECT;
+	}
+	auto* pUdp = stPeerAddr.IsValidAttr() ? static_cast<UDP_Channel*>(pChannel) : nullptr;
+	if (pUdp && pUdp->m_pKcp && iMode != SendMode::UdpDatagram &&
+	    (stBytes.Size() == 0 || stBytes.Size() > KCPSession::iMaxMessageBytes))
+	{
+		return OI_ERR_INVALID_ARGUMENT;
 	}
 	if (iQueuedBytes > iMaxSendQueueBytes || stBytes.Size() > iMaxSendQueueBytes - iQueuedBytes)
 	{
@@ -45,7 +51,15 @@ int32_t Session::SendBuffered(const ::OI::Base::Bytes& stBytes, bool bFramed)
 	stOutputBuffer.Append(stBytes);
 	iQueuedBytes += stBytes.Size();
 	const size_t iQueuedBeforeSend = stOutputBuffer.Size();
-	const int32_t iRet = bFramed ? static_cast<UDP_Channel*>(pChannel)->QueuePacket(true) : AllowSend();
+	int32_t iRet;
+	if (iMode == SendMode::Bytes)
+	{
+		iRet = AllowSend();
+	}
+	else
+	{
+		iRet = pUdp->QueuePacket(iMode == SendMode::Frame, iMode == SendMode::UdpDatagram);
+	}
 	// UDP 失败时包已从缓冲取走且没有写出。缓冲变短的部分不再排队，额度退回。成功由 OnBytesSend 扣。
 	if (iRet != OI_OK)
 	{
@@ -81,6 +95,11 @@ size_t Session::SendCapacity()
 void Session::OnBytesSend(size_t iBytes)
 {
 	::OI::Thread::MutexGuard stLock(stLocker);
+	// UDP 写出或收到 ACK 后，另一个线程或回调本身可能已关闭对端并退清全部额度。
+	if (bPeerClosing)
+	{
+		return;
+	}
 	assert(iBytes <= iQueuedBytes);
 	iQueuedBytes -= iBytes;
 }

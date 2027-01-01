@@ -53,11 +53,22 @@ class UdpCase(Case):
             assert "udp queue budget first=0 busy=-5 after=0 packets=2 bad=0" in text
             assert "udp merge frames=1 raw=1 peers=1 limit=1 bad=0" in text
             assert "udp datagram max=0 over=-6 received=65507 bad=0" in text
+            assert "kcp upgrade plain=1 same_sid=1 opened=1/1" in text, text
+            multiple = r"(?:[2-9]|[1-9]\d+)"
+            assert re.search(rf"kcp handshake dropped={multiple} hellos={multiple} held=1", text), text
+            assert re.search(rf"kcp loss data=[1-9]\d* ack=1 resent={multiple} reorder=1 ordered=3 busy=-5 pending=0 bad=0", text), text
+            assert "kcp exchange large=1 reverse=1 over=-6 notify=0 received=1 pending=0/0" in text, text
+            assert "kcp close code=-3 calls=1 wire=1 released=1 plain=1" in text, text
+            assert re.search(rf"kcp timeout code=-3 timeout=1 dropped={multiple} calls=0 released=1 plain=1/1 replay=1", text), text
+            assert re.search(rf"kcp wrong ticket code=-3 probes={multiple} data=0 calls=0 timeout=1 released=1", text), text
+            assert "kcp boundary max=1 callback=0 delivered=1 released=1 other=1/1" in text, text
+            assert "kcp callback close plain_pending=0 ack_pending=0 callback=0 delivered=1 released=1" in text, text
+            assert "kcp done direct=1 opened=5/5 probes=2/2 bad=0" in text, text
             assert "udp done bad=0" in text
             close_probe = subprocess.run([str(work / ("ipcclient" + SUFFIX)), "--poll-udp-close"],
                                          cwd=work, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15)
             close_output = close_probe.stdout + close_probe.stderr
-            assert close_probe.returncode == 0 and "poll udp close bound=1 paused=1 loop=0" in close_output, (close_probe.returncode, close_output)
+            assert close_probe.returncode == 0 and "poll udp close bound=1 paused=1 loop=0 kcp_released=1 closed_mask=3" in close_output, (close_probe.returncode, close_output)
             wrong_probe = subprocess.run([str(work / ("ipcclient" + SUFFIX)), "--poll-wrong-thread"],
                                          cwd=work, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15)
             wrong_output = wrong_probe.stdout + wrong_probe.stderr

@@ -55,6 +55,7 @@ class TestUdp
 
 	::OI::Rpc::RpcTask HandleNote(const ::OI::Rpc::RpcContext& stContext, const ::OI::RpcData::UdpNoteReq& stRequest);
 	OI::Coro::Task Run();
+	OI::Coro::TaskResult<int> CheckKcp();
 	OI::Coro::Task Pump(sid_t iSessionId);
 
   public:

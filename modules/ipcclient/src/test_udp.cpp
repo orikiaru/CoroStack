@@ -870,6 +870,7 @@ OI::Coro::Task TestUdp::Run()
 	    m_iPeerNoteMask.load(), stSecond.iMask.load(), m_iPeerNoteDuplicate.load(), stSecond.iDuplicate.load(), iOldSend);
 
 	iBadTotal += co_await CheckUdpQueue();
+	iBadTotal += co_await CheckKcp();
 
 	std::printf("udp done bad=%d\n", iBadTotal);
 	std::fflush(stdout);

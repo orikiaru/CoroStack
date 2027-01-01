@@ -39,6 +39,7 @@ class ConnectChannel;
 class TCP_Channel;
 class UDP_Channel;
 class NetAddr;
+struct KcpTicket;
 
 class SessionManager
 {
@@ -61,7 +62,7 @@ class SessionManager
 	// Deduplicate by UDP source. Session IDs may be registered under this lock. Sending and closing never reacquire it in reverse order.
 	::OI::Thread::Mutex m_stUdpPeerLock;
 	std::unordered_map<std::string, UDP_Channel*> m_mUdpPeers;
-	int32_t SendToSession(sid_t iSessionId, const ::OI::Base::Bytes& stData, bool bFramed);
+	int32_t SendToSession(sid_t iSessionId, const ::OI::Base::Bytes& stData, Session::SendMode iMode);
 	Session* OpenUdpPeerLocked(const NetAddr& stAddr);
 	void RecycleUdpPeer(Session* pSession);
 	void CloseIdleUdpPeers();
@@ -109,7 +110,7 @@ class SessionManager
 	// Address to listen on or connect to. Clients keep the configured hostname and resolve it for each dial.
 	std::string sIpAddress;
 	std::string sPort;
-	SESSION_TYPE iSessionType; // 管理的会话类型。TCP 或 UDP。 / Managed session type, TCP or UDP
+	SESSION_TYPE iSessionType; // 每个管理器一种会话类型。 / One session type per manager.
 	// 在注册表里的服务名。空表示地址来自配置，不走发现。
 	// Registered service name. An empty name selects the configured address directly.
 	std::string sServiceName;
@@ -165,6 +166,15 @@ class SessionManager
 	// UDP：找到或新建到这个字面地址的会话，成功写入会话号。不解析域名，失败返回具体错误码。
 	// Find or create a UDP session for a literal address without resolving hostnames. Set the session ID on success or return the specific error.
 	int32_t OpenPeer(const std::string& sIp, const std::string& sPortLocal, sid_t& iSessionId);
+	// 在已有 UDP 会话上启动双向确认，保留原 sid。成功表示已启动，确认前可靠消息排队等待。
+	// Start a mutual handshake on an existing UDP session, retaining its ID. Reliable messages wait for confirmation.
+	int32_t EnableKcp(sid_t iSessionId, const KcpTicket& stTicket);
+	// 对端已确认本端的 UDP 探测包。此状态不能证明此前收到的普通 UDP 消息可信。
+	// The peer confirmed our UDP probe. This cannot authenticate earlier plain UDP messages.
+	bool IsKcpReady(sid_t iSessionId);
+	// 即使开启了 KCP，也按原端口向此对端发送独立的普通 UDP 数据报。不会重传。
+	// Send a plain, unreliable UDP datagram on this session even after enabling KCP.
+	int32_t SendUdpDatagram(sid_t iSessionId, const ::OI::Base::Bytes& stData);
 	// UDP：会话的对端地址。会话不在返回 OI_ERR_NOT_FOUND。
 	// Get a UDP session's peer address. Return OI_ERR_NOT_FOUND if the session is absent.
 	int32_t GetPeerAddr(sid_t iSessionId, NetAddr& stAddr);
@@ -282,6 +292,11 @@ class SessionManager
 	// 按本模块的会话类型新建一条。
 	// Create a session of the type used by this module.
 	virtual Session* CloneSession() = 0;
+	// 启用 KCP 后收到的普通 UDP 探测包。默认丢弃，不进 RPC。参数只在 poll 回调内有效，内容未认证。
+	// Plain UDP after enabling KCP. Unauthenticated, dropped by default, never routed to RPC. Borrow only during this poll callback.
+	virtual void OnUdpDatagram(sid_t, const ::OI::Base::Bytes&)
+	{
+	}
 	// 会话进表时通知子类。
 	// Notify the subclass when a session enters the table.
 	virtual void OnAddSession(Session* pSession) = 0;

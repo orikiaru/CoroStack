@@ -6,6 +6,7 @@
 #include "oi_session.h"
 #include "oi_session_manager.h"
 #include "oi_duration.h"
+#include <algorithm>
 #include <uv.h>
 namespace OI
 {
@@ -84,7 +85,8 @@ int32_t UDP_Channel::StartBind(SessionManager* pMgr)
 	{
 		uv_timer_t* pIdle = pTimer.release();
 		stPoll.AdoptWatchTimer(pChannelLocal.get(), pIdle);
-		pIdle->data = pMgr;
+		pChannelLocal->m_pTimer = pIdle;
+		pIdle->data = pChannelLocal.get();
 		uint64_t iRepeat = 1000;
 		if (iIdle < 4000)
 		{
@@ -94,9 +96,11 @@ int32_t UDP_Channel::StartBind(SessionManager* pMgr)
 				iRepeat = 1;
 			}
 		}
+		pChannelLocal->m_iIdlePeriodMilliseconds = iRepeat;
+		pChannelLocal->m_iNextIdleMilliseconds = ::OI::Timer::SteadyMilliseconds() + iRepeat;
 		iStatus = uv_timer_start(pIdle, [](uv_timer_t* pHandle)
 		{
-			static_cast<SessionManager*>(pHandle->data)->CloseIdleUdpPeers();
+			static_cast<UDP_Channel*>(pHandle->data)->OnTimer();
 		}, iRepeat, iRepeat);
 	}
 	if (iStatus != 0)
@@ -106,6 +110,81 @@ int32_t UDP_Channel::StartBind(SessionManager* pMgr)
 	}
 	pMgr->pUdpChannel = pChannelLocal.release();
 	return OI_OK;
+}
+
+void UDP_Channel::StartKcpUpdates()
+{
+	// 只投递进程常驻的绑定通道。工人不持对端锁等 poll，升级后立即关闭也安全。
+	Poll::GetInstance().PostOnLoop([](void* pArgument)
+	{
+		auto* pBinding = static_cast<UDP_Channel*>(pArgument);
+		{
+			::OI::Thread::MutexGuard stGuard(pBinding->m_pSessionManager->m_stUdpPeerLock);
+			if (pBinding->m_bStopping || !pBinding->m_bKcpTicking)
+			{
+				return;
+			}
+		}
+		uv_timer_set_repeat(pBinding->m_pTimer, std::min<uint64_t>(10, pBinding->m_iIdlePeriodMilliseconds));
+		const int iStatus = uv_timer_again(pBinding->m_pTimer);
+		if (iStatus != 0)
+		{
+			LOG_ERROR("KCP udp timer id=%s error=%s (%d)", pBinding->m_pSessionManager->GetIDString().c_str(), uv_strerror(iStatus), iStatus);
+			pBinding->ClosePeersOnStop();
+		}
+	}, this);
+}
+
+void UDP_Channel::OnTimer()
+{
+	const uint64_t iNow = ::OI::Timer::SteadyMilliseconds();
+	if (uv_timer_get_repeat(m_pTimer) == m_iIdlePeriodMilliseconds || iNow >= m_iNextIdleMilliseconds)
+	{
+		m_iNextIdleMilliseconds = iNow + m_iIdlePeriodMilliseconds;
+		m_pSessionManager->CloseIdleUdpPeers();
+	}
+	// 只有一张地址表。工人能新增或升级会话，只有 poll 能销毁通道。
+	std::vector<UDP_Channel*> vPeers;
+	{
+		::OI::Thread::MutexGuard stLock(m_pSessionManager->m_stUdpPeerLock);
+		if (!m_bKcpTicking || m_bStopping)
+		{
+			return;
+		}
+		for (const auto& [sEndpoint, pPeer] : m_pSessionManager->m_mUdpPeers)
+		{
+			if (pPeer->m_pKcp)
+			{
+				vPeers.push_back(pPeer);
+			}
+		}
+		if (vPeers.empty())
+		{
+			m_bKcpTicking = false;
+			uv_timer_set_repeat(m_pTimer, m_iIdlePeriodMilliseconds);
+			return;
+		}
+	}
+	for (auto* pPeer : vPeers)
+	{
+		if (!pPeer->pSession->IsClosed())
+		{
+			pPeer->m_pKcp->Update(iNow);
+		}
+	}
+}
+
+void UDP_Channel::ClosePeersOnStop()
+{
+	{
+		::OI::Thread::MutexGuard stLock(m_pSessionManager->m_stUdpPeerLock);
+		m_bStopping = true;
+	}
+	// 锁内已禁止工人重开，删除只在下批 poll 执行。出锁再唤醒等待者。
+	for (const auto& [sEndpoint, pPeer] : m_pSessionManager->m_mUdpPeers)
+	{
+		m_pSessionManager->CloseSession(pPeer->pSession->GetSessionID());
+	}
 }
 
 int32_t UDP_Channel::AllowSend()
@@ -119,24 +198,28 @@ int32_t UDP_Channel::AllowSend()
 		if (!pSession->bPeerClosing)
 		{
 			pSession->bPeerClosing = true;
-			for (const auto& stPacket : m_vPackets)
-			{
-				pSession->iQueuedBytes -= stPacket.Size();
-			}
+			// 可靠会话按未确认的明文字节计数，不能扣带协议头的线包长度。
+			pSession->iQueuedBytes = 0;
 			m_vPackets.clear();
-			Poll::GetInstance().PostOnLoop([](void* pArgument)
+			m_stRecycle.pArgument = this;
+			m_stRecycle.fnCall = [](void* pArgument)
 			{
 				auto* pChannel = static_cast<UDP_Channel*>(pArgument);
+				if (pChannel->m_pKcp && pChannel->pSession->GetError() == SESSION_MANAGER_NORMAL_CLOSE)
+				{
+					pChannel->m_pKcp->SendClose();
+				}
 				pChannel->m_pSessionManager->RecycleUdpPeer(pChannel->pSession);
 				delete pChannel;
-			}, this);
+			};
+			Poll::GetInstance().PostOnLoop(m_stRecycle);
 		}
 		return OI_ERR_CONNECT;
 	}
 	return QueuePacket(false);
 }
 
-int32_t UDP_Channel::QueuePacket(bool bFramed)
+int32_t UDP_Channel::QueuePacket(bool bFramed, bool bPlainUdp)
 {
 	::OI::Base::Bytes stOutput;
 	pSession->SwapOutBuff(stOutput);
@@ -148,61 +231,103 @@ int32_t UDP_Channel::QueuePacket(bool bFramed)
 	{
 		return OI_ERR_CONNECT;
 	}
+	if (m_pKcp && !bPlainUdp)
+	{
+		return m_pKcp->Submit(stOutput);
+	}
+	if (m_pKcp && KCPSession::IsPacket(stOutput))
+	{
+		return OI_ERR_INVALID_ARGUMENT;
+	}
 	// 入队前拒绝的整包由 SendResult 退还额度。
 	const size_t iMaxDatagramBytes = pSession->stPeerAddr.Family() == AF_INET ? 65507 : 65527;
 	if (stOutput.Size() > iMaxDatagramBytes)
 	{
 		return OI_ERR_INVALID_ARGUMENT;
 	}
+	QueueDatagram(stOutput, bFramed, false);
+	return OI_OK;
+}
+
+void UDP_Channel::QueueDatagram(::OI::Base::Bytes& stOutput, bool bFramed, bool bKcp)
+{
 	// 1200 字节仅限制合包。单条大帧仍可按数据报上限原样发送。
 	constexpr size_t iBatchBytes = 1200;
-	if (bFramed && m_bTailFramed && !m_vPackets.empty() && m_vPackets.back().Size() + stOutput.Size() <= iBatchBytes)
+	if (bFramed && !m_vPackets.empty() && m_vPackets.back().bFramed && m_vPackets.back().stData.Size() + stOutput.Size() <= iBatchBytes)
 	{
-		m_vPackets.back().Append(stOutput);
-		return OI_OK;
+		m_vPackets.back().stData.Append(stOutput);
+		return;
 	}
-	m_vPackets.emplace_back(std::move(stOutput));
-	m_bTailFramed = bFramed;
+	m_vPackets.push_back({std::move(stOutput), bFramed, bKcp});
 	if (m_vPackets.size() == 1)
 	{
 		Poll::GetInstance().ChangeEvents(m_pSessionManager->pUdpChannel, IO_EV_WRITE, 0);
 	}
-	return OI_OK;
 }
 
-// 队列非空即本通道有待发包。持会话锁，本轮只取这个对端的包。
+void UDP_Channel::SendCloseDatagram(const ::OI::Base::Bytes& stPacket)
+{
+	// 关闭通知只尝试一次，收不到时对方仍会按接收超时回收。
+	int iSent;
+	do
+	{
+		iSent = NetOs_SendTo(stSocket.GetSocket(), stPacket.Data(), stPacket.Size(), pSession->stPeerAddr.NetAttrPtr(), pSession->stPeerAddr.NetAttrLen());
+	} while (iSent < 0 && errno == EINTR);
+	if (iSent < 0 || static_cast<size_t>(iSent) != stPacket.Size())
+	{
+		LOG_TRACE("KCP close sid=%d sent=%d errno=%d", pSession->GetSessionID(), iSent, iSent < 0 ? errno : 0);
+	}
+}
+
+// 每轮只取本对端的一包。会话锁保护出队，发送通知在锁外执行，允许回调重入管理器。
 bool UDP_Channel::Flush()
 {
-	::OI::Thread::MutexGuard stLock(pSession->stLocker);
-	if (pSession->IsClosed() || pSession->bPeerIdleExpired)
+	for (int iRound = 0; iRound < 8; ++iRound)
 	{
-		return false;
-	}
-	for (int iRound = 0; iRound < 8 && !m_vPackets.empty(); ++iRound)
-	{
-		auto& stPacket = m_vPackets.front();
-		int iSent;
-		do
+		size_t iSize = 0;
 		{
-			iSent = NetOs_SendTo(stSocket.GetSocket(), stPacket.Begin(), stPacket.Size(), pSession->stPeerAddr.NetAttrPtr(), pSession->stPeerAddr.NetAttrLen());
-		} while (iSent < 0 && errno == EINTR);
-		if (iSent < 0 && errno == EAGAIN)
-		{
-			return true;
-		}
-		if (iSent >= 0 && static_cast<size_t>(iSent) == stPacket.Size())
-		{
-			pSession->OnBytesSend(stPacket.Size());
-			pSession->iPeerActive.store(::OI::Timer::SteadyMilliseconds(), std::memory_order_relaxed);
-		}
-		else
-		{
+			::OI::Thread::MutexGuard stLock(pSession->stLocker);
+			if (pSession->IsClosed() || pSession->bPeerIdleExpired || m_vPackets.empty())
+			{
+				return false;
+			}
+			auto& stDatagram = m_vPackets.front();
+			auto& stPacket = stDatagram.stData;
+			int iSent;
+			do
+			{
+				iSent = NetOs_SendTo(stSocket.GetSocket(), stPacket.Begin(), stPacket.Size(), pSession->stPeerAddr.NetAttrPtr(), pSession->stPeerAddr.NetAttrLen());
+			} while (iSent < 0 && errno == EINTR);
+			if (iSent < 0 && errno == EAGAIN)
+			{
+				return true;
+			}
 			const int iError = iSent < 0 ? errno : 0;
-			LOG_ERROR("UDP sendto sid=%d bytes=%zu sent=%d errno=%d", pSession->GetSessionID(), stPacket.Size(), iSent, iError);
-			pSession->iQueuedBytes -= stPacket.Size();
+			iSize = stPacket.Size();
+			const bool bKcp = stDatagram.bKcp;
+			// OnBytesSend 可以关闭会话、清空队列或再发送。先完成本包出队，回调后不再访问队首。
+			m_vPackets.pop_front();
+			if (iSent < 0 || static_cast<size_t>(iSent) != iSize)
+			{
+				LOG_ERROR("UDP sendto sid=%d bytes=%zu sent=%d errno=%d", pSession->GetSessionID(), iSize, iSent, iError);
+				if (!bKcp)
+				{
+					pSession->iQueuedBytes -= iSize;
+				}
+				continue;
+			}
+			if (bKcp)
+			{
+				continue;
+			}
+			if (!m_pKcp)
+			{
+				pSession->iPeerActive.store(::OI::Timer::SteadyMilliseconds(), std::memory_order_relaxed);
+			}
 		}
-		m_vPackets.pop_front();
+		pSession->OnBytesSend(iSize);
 	}
+	::OI::Thread::MutexGuard stLock(pSession->stLocker);
 	return !m_vPackets.empty();
 }
 
@@ -264,18 +389,56 @@ void UDP_Channel::DataIn()
 		// 按包长拷一份交出去。收包缓冲留着下次用，不让每条会话各占一块 64K。
 		::OI::Base::Bytes stPacket;
 		stPacket.Append(m_stInput.Begin(), (size_t)iCount);
-		Session* pSessionLocal;
+		Session* pPeer = nullptr;
+		KCPSession* pReliable = nullptr;
+		bool bKcpPacket = false;
 		{
 			::OI::Thread::MutexGuard stLock(m_pSessionManager->m_stUdpPeerLock);
-			pSessionLocal = m_pSessionManager->OpenUdpPeerLocked(stAddr);
-			if (!pSessionLocal)
+			bKcpPacket = m_bKcpEnabled && KCPSession::IsPacket(stPacket);
+			if (bKcpPacket)
+			{
+				// 旧包和未配对的探测不能隐式建连，也不能落到普通 UDP 回调。
+				auto it = m_pSessionManager->m_mUdpPeers.find(stAddr.Endpoint());
+				if (it == m_pSessionManager->m_mUdpPeers.end() || !it->second->m_pKcp)
+				{
+					continue;
+				}
+				pPeer = it->second->pSession;
+			}
+			else
+			{
+				pPeer = m_pSessionManager->OpenUdpPeerLocked(stAddr);
+			}
+			if (!pPeer || pPeer->IsClosed())
 			{
 				continue;
 			}
-			pSessionLocal->iPeerActive.store(::OI::Timer::SteadyMilliseconds(), std::memory_order_relaxed);
+			pReliable = static_cast<UDP_Channel*>(pPeer->pChannel)->m_pKcp.get();
+			if (!pReliable)
+			{
+				pPeer->iPeerActive.store(::OI::Timer::SteadyMilliseconds(), std::memory_order_relaxed);
+			}
 		}
-		// 删除只在本线程，出锁后会话还在。
-		pSessionLocal->SwapInBuff(stPacket);
+		// 本轮结束前通道仍在。升级后的普通探测既不续期，也不直接投给业务协议。
+		if (bKcpPacket)
+		{
+			pReliable->Input(stPacket);
+		}
+		else if (pReliable)
+		{
+			try
+			{
+				m_pSessionManager->OnUdpDatagram(pPeer->GetSessionID(), stPacket);
+			}
+			catch (...)
+			{
+				LOG_ERROR("UDP datagram handler sid=%d", pPeer->GetSessionID());
+			}
+		}
+		else
+		{
+			pPeer->SwapInBuff(stPacket);
+		}
 	}
 }
 }

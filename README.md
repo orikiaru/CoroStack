@@ -423,7 +423,7 @@ OI::Rpc::RpcTask CheckDatagram(OI::Rpc::ProtoSessionManager& stUdp)
 }
 ```
 
-传入已经绑定本地 UDP 地址的管理器。一个数据报中只能包含完整帧，丢包仍可能导致超时。[查看 UDP 收发用例](modules/ipcclient/src/test_udp.cpp)。
+传入已经绑定本地 UDP 地址的管理器。一个数据报中只能包含完整帧，丢包仍可能导致超时。可按已有 sid 选择启用 [同端口可靠 UDP](docs/cbaselib/udp.md#同端口可靠-udp)。[查看 UDP 收发用例](modules/ipcclient/src/test_udp.cpp)。
 
 </details>
 
